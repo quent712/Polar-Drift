@@ -164,22 +164,41 @@ void ACPP_Vehicle::Tick(float DeltaTime)
 	Mesh->SetWorldRotation(CurrentRotation);
 
 	// Apply magnetic force on players in range
-	if (!bActivateVehicleMagnetism) return;
-	for (ACPP_Vehicle* VehicleInRange : PlayersInRange)
+	if (bActivateVehicleMagnetism && MagnetInRange == nullptr)
 	{
-		UStaticMeshComponent* VehicleInRangeMesh = VehicleInRange->GetMesh();
-		FVector VehicleInRangeLocation = VehicleInRange->GetActorLocation();
-		FVector Location = GetActorLocation();
-		bool bIsSamePolarity = VehicleInRange->GetMagneticPolarity() == MagneticPolarity;
+		for (ACPP_Vehicle* VehicleInRange : PlayersInRange)
+		{
+			if (VehicleInRange == nullptr)
+				continue;
 
-		float LocationsDistance = FVector::Dist(VehicleInRangeLocation, Location);
-		float CurveTime = LocationsDistance / ColliderRadius;
+			// Don't interact with a player currently influenced by a track magnet
+			if (VehicleInRange->MagnetInRange != nullptr)
+				continue;
 
-		UCurveFloat* Curve = bIsSamePolarity ? CurveVehicleRepulsion : CurveVehicleAttraction;
-		float CurveFloatValue = Curve->GetFloatValue(CurveTime);
+			UStaticMeshComponent* VehicleInRangeMesh = VehicleInRange->GetMesh();
+			FVector VehicleInRangeLocation = VehicleInRange->GetActorLocation();
+			FVector Location = GetActorLocation();
 
-		FVector Force = (VehicleInRangeLocation - Location) * (bIsSamePolarity ? VehicleMagneticPower : -VehicleMagneticPower) * CurveFloatValue;
-		VehicleInRangeMesh->AddForce(Force, NAME_None, true);
+			bool bIsSamePolarity =
+				VehicleInRange->GetMagneticPolarity() == MagneticPolarity;
+
+			float LocationsDistance =
+				FVector::Dist(VehicleInRangeLocation, Location);
+
+			float CurveTime = LocationsDistance / ColliderRadius;
+
+			UCurveFloat* Curve =
+				bIsSamePolarity ? CurveVehicleRepulsion : CurveVehicleAttraction;
+
+			float CurveFloatValue = Curve->GetFloatValue(CurveTime);
+
+			FVector Force =
+				(VehicleInRangeLocation - Location)
+				* (bIsSamePolarity ? VehicleMagneticPower : -VehicleMagneticPower)
+				* CurveFloatValue;
+
+			VehicleInRangeMesh->AddForce(Force, NAME_None, true);
+		}
 	}
 }
 
