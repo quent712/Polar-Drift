@@ -406,7 +406,20 @@ void ACPP_Vehicle::Accelerate(const struct FInputActionInstance& Instance)
 
 void ACPP_Vehicle::HandleAccelerate_Implementation(float Acceleration, FVector Forward)
 {
-	Mesh->AddForce(Forward * AccelerationSpeed * Acceleration, NAME_None, true);
+	FVector Velocity = Mesh->GetPhysicsLinearVelocity();
+
+	// Vitesse dans la direction avant de la voiture
+	float ForwardSpeed = FVector::DotProduct(Velocity, Forward);
+
+	if (ForwardSpeed >= MaxDriveSpeed)
+		return;
+
+	Mesh->AddForce(
+		Forward * AccelerationSpeed * Acceleration,
+		NAME_None,
+		true
+	);
+	
 }
 
 void ACPP_Vehicle::StartAccelerate()

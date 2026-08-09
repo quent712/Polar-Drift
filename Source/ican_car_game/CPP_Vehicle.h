@@ -111,6 +111,8 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Setters | Magnetism")
 	virtual void SetMagnetInRange(ACPP_Magnet* Magnet);
 
+
+
 protected:
 	// Called when the game starts or when spawned
 	virtual void BeginPlay() override;
@@ -294,6 +296,9 @@ public:
 	float CameraPostProcessBlend = 0.5;
 
 	// Public attributes (Movement)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Vehicle|Speed")
+	float MaxDriveSpeed = 8000.0f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Attributes | Movement")
 	float AccelerationSpeed = 12000;
 
