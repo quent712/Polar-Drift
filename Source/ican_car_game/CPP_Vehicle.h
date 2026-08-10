@@ -22,6 +22,14 @@ public:
 	// Sets default values for this Pawn's properties
 	ACPP_Vehicle();
 
+	//AI Acceleration function to be called from the AI Controller
+	UFUNCTION(BlueprintCallable, Category = "AI")
+	void AIAccelerate(float Value);
+
+	//AI Steer function to be called from the AI Controller
+	UFUNCTION(BlueprintCallable, Category = "AI")
+	void AISteer(float Value);
+
 	// Called every frame
 	virtual void Tick(float DeltaTime) override;
 

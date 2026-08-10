@@ -397,7 +397,34 @@ void ACPP_Vehicle::SetMagnetInRange(ACPP_Magnet* Magnet)
 	MagnetInRange = Magnet;
 }
 
-// Input Action handlers
+void ACPP_Vehicle::AIAccelerate(float Value)
+{
+	FVector ForwardVector = Mesh->GetForwardVector();
+
+	HandleAccelerate(Value, ForwardVector);
+}
+
+void ACPP_Vehicle::AISteer(float Value)
+{
+	if (FMath::Abs(Value) < 0.1f)
+	{
+		StopSteer();
+		return;
+	}
+
+	FVector RightVector = Mesh->GetRightVector();
+	FVector LeftLocation = SteerLeftLocation->GetComponentLocation();
+	FVector RightLocation = SteerRightLocation->GetComponentLocation();
+
+	FVector Force =
+		RightVector * SteeringRotationForce * (Value > 0 ? 1 : -1);
+
+	FVector Location =
+		Value > 0 ? RightLocation : LeftLocation;
+
+	HandleSteer(Value, Force, Location);
+}
+
 // Accelerate Input Action handlers
 void ACPP_Vehicle::Accelerate(const struct FInputActionInstance& Instance)
 {
