@@ -307,7 +307,12 @@ void ACPP_Vehicle::OverlapEnd(UPrimitiveComponent* OverlappedComponent, AActor* 
 // Called during the Deceleration Timeline's update event
 void ACPP_Vehicle::TimelineDecelerationUpdate(float Alpha)
 {
-	Mesh->AddForce(Mesh->GetForwardVector() * AccelerationSpeed * Alpha, NAME_None, true);
+	FVector Forward = Mesh->GetForwardVector();
+
+	HandleAccelerate(
+		Alpha,
+		Forward
+	);
 }
 
 void ACPP_Vehicle::UpdateCenterOfMass()
@@ -408,23 +413,32 @@ void ACPP_Vehicle::HandleAccelerate_Implementation(float Acceleration, FVector F
 {
 	FVector Velocity = Mesh->GetPhysicsLinearVelocity();
 
-	// Vitesse dans la direction avant de la voiture
 	float ForwardSpeed = FVector::DotProduct(Velocity, Forward);
 
 	if (ForwardSpeed >= MaxDriveSpeed)
+	{
+		FVector SideVelocity = Velocity - (Forward * ForwardSpeed);
+
+		FVector ClampedVelocity =
+			SideVelocity + (Forward * MaxDriveSpeed);
+
+		Mesh->SetPhysicsLinearVelocity(ClampedVelocity);
+
 		return;
+	}
 
 	Mesh->AddForce(
 		Forward * AccelerationSpeed * Acceleration,
 		NAME_None,
 		true
 	);
-	
 }
 
 void ACPP_Vehicle::StartAccelerate()
 {
 	if (!bIsInputActive) return;
+
+	StopDeceleration();
 
 	CameraCurrentZoom = MaxCameraZoom;
 }
