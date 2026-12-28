@@ -365,6 +365,33 @@ public:
 	UMaterialInterface* MaterialNegative = nullptr;
 
 private:
+	void NotifyHit(UPrimitiveComponent* MyComp, AActor* Other, UPrimitiveComponent* OtherComp,
+		bool bSelfMoved, FVector HitLocation, FVector HitNormal, FVector NormalImpulse, const FHitResult& Hit) override;
+	void CrashVehicle();
+	void RespawnAfterCrash();
+	FTransform GetCrashRespawnTransform() const;
+
+	UFUNCTION()
+	void OnRep_Crashed();
+
+	UPROPERTY(ReplicatedUsing = OnRep_Crashed)
+	bool bCrashed = false;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Attributes | Crash", meta = (ClampMin = "1.0", Units = "km/h"))
+	float WallCrashSpeedKmh = 150.0f;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Attributes | Crash", meta = (ClampMin = "1.0", Units = "km/h"))
+	float VehicleCrashSpeedKmh = 125.0f;
+
+	FVector PreImpactVelocity = FVector::ZeroVector;
+	FTransform InitialSpawnTransform;
+	FTimerHandle CrashRespawnTimer;
+
+	void UpdateAIPolarity();
+	TWeakObjectPtr<ACPP_Magnet> AIPolarityMagnet;
+	float AIPolarityDecisionTime = 0.0f;
+	bool bAIWillUseMagnet = false;
+
 	// Attributes (Magnetism)
 	UPROPERTY()
 	TArray<ACPP_Vehicle*> PlayersInRange;

@@ -3,6 +3,16 @@
 #include "Net/UnrealNetwork.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
+#include "HAL/IConsoleManager.h"
+#include "UObject/UnrealType.h"
+
+namespace
+{
+	TAutoConsoleVariable<int32> AIDifficulty(
+		TEXT("polar.AIDifficulty"),
+		1,
+		TEXT("Bot polarity difficulty: 0 = Easy, 1 = Normal, 2 = Hard."));
+}
 
 // Sets default values
 ACPP_Vehicle::ACPP_Vehicle()
@@ -95,12 +105,15 @@ void ACPP_Vehicle::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLife
 	DOREPLIFETIME(ACPP_Vehicle, Mesh);
 	DOREPLIFETIME(ACPP_Vehicle, CollisionSphere);
 	DOREPLIFETIME(ACPP_Vehicle, MagneticPolarity);
+	DOREPLIFETIME(ACPP_Vehicle, bCrashed);
 }
 
 // Called when the game starts or when spawned
 void ACPP_Vehicle::BeginPlay()
 {
 	Super::BeginPlay();
+
+	InitialSpawnTransform = GetActorTransform();
 	// Debug controller by vehicle
 	UE_LOG(LogTemp, Warning, TEXT("Vehicle BeginPlay - Controller: %s"),
 		*GetNameSafe(Controller));
@@ -126,6 +139,7 @@ void ACPP_Vehicle::BeginPlay()
 	Mesh->SetMaterial(2, PolarityMaterial);
 	Mesh->SetMaterial(4, PolarityMaterial);
 	Mesh->SetSimulatePhysics(true);
+	Mesh->SetNotifyRigidBodyCollision(HasAuthority());
 	Mesh->SetLinearDamping(LinearDamping);
 	Mesh->SetAngularDamping(AngularDamping);
 
@@ -146,6 +160,15 @@ void ACPP_Vehicle::BeginPlay()
 void ACPP_Vehicle::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
+
+	if (bCrashed)
+	{
+		return;
+	}
+	if (HasAuthority())
+	{
+		PreImpactVelocity = Mesh->GetPhysicsLinearVelocity();
+	}
 
 	// Smooth out Spring Arm and Camera properties
 	SpringArm->TargetArmLength = FMath::FInterpTo(SpringArm->TargetArmLength, CameraCurrentZoom, DeltaTime, CameraInterpolationSpeed);
@@ -168,7 +191,7 @@ void ACPP_Vehicle::Tick(float DeltaTime)
 	{
 		for (ACPP_Vehicle* VehicleInRange : PlayersInRange)
 		{
-			if (VehicleInRange == nullptr)
+			if (VehicleInRange == nullptr || VehicleInRange->bCrashed)
 				continue;
 
 			// Don't interact with a player currently influenced by a track magnet
@@ -200,6 +223,114 @@ void ACPP_Vehicle::Tick(float DeltaTime)
 			VehicleInRangeMesh->AddForce(Force, NAME_None, true);
 		}
 	}
+}
+
+void ACPP_Vehicle::NotifyHit(UPrimitiveComponent* MyComp, AActor* Other, UPrimitiveComponent* OtherComp,
+	bool bSelfMoved, FVector HitLocation, FVector HitNormal, FVector NormalImpulse, const FHitResult& Hit)
+{
+	Super::NotifyHit(MyComp, Other, OtherComp, bSelfMoved, HitLocation, HitNormal, NormalImpulse, Hit);
+
+	if (!HasAuthority() || bCrashed || MyComp != Mesh || !IsValid(OtherComp))
+	{
+		return;
+	}
+
+	constexpr float CmPerSecondToKmh = 0.036f;
+	const float IncomingSpeed = FVector::DotProduct(PreImpactVelocity, -HitNormal);
+	if (ACPP_Vehicle* OtherVehicle = Cast<ACPP_Vehicle>(Other))
+	{
+		if (OtherVehicle == this || OtherVehicle->bCrashed || OtherComp != OtherVehicle->Mesh)
+		{
+			return;
+		}
+
+		const float OtherIncomingSpeed = FVector::DotProduct(OtherVehicle->PreImpactVelocity, HitNormal);
+		const float ClosingSpeed = IncomingSpeed + OtherIncomingSpeed;
+		constexpr float MinAttackerAdvantageKmh = 15.0f;
+		if (IncomingSpeed > 0.0f && ClosingSpeed * CmPerSecondToKmh >= VehicleCrashSpeedKmh
+			&& (IncomingSpeed - OtherIncomingSpeed) * CmPerSecondToKmh >= MinAttackerAdvantageKmh)
+		{
+			UE_LOG(LogTemp, Verbose, TEXT("%s rammed %s at %.0f km/h"), *GetName(), *OtherVehicle->GetName(), ClosingSpeed * CmPerSecondToKmh);
+			OtherVehicle->CrashVehicle();
+		}
+		return;
+	}
+
+	const bool bTrackSurface = OtherComp->GetCollisionObjectType() == ECC_WorldStatic
+		|| OtherComp->Mobility == EComponentMobility::Static;
+	constexpr float MaxWallNormalUpDot = 0.55f;
+	if (bTrackSurface && FMath::Abs(FVector::DotProduct(HitNormal, GetActorUpVector())) < MaxWallNormalUpDot
+		&& IncomingSpeed * CmPerSecondToKmh >= WallCrashSpeedKmh)
+	{
+		UE_LOG(LogTemp, Verbose, TEXT("%s hit a wall at %.0f km/h"), *GetName(), IncomingSpeed * CmPerSecondToKmh);
+		CrashVehicle();
+	}
+}
+
+void ACPP_Vehicle::CrashVehicle()
+{
+	if (bCrashed)
+	{
+		return;
+	}
+
+	bCrashed = true;
+	PreImpactVelocity = FVector::ZeroVector;
+	ForceNetUpdate();
+
+	// Apply collision changes outside the physics hit dispatch.
+	GetWorldTimerManager().SetTimerForNextTick(this, &ACPP_Vehicle::OnRep_Crashed);
+	GetWorldTimerManager().SetTimer(CrashRespawnTimer, this, &ACPP_Vehicle::RespawnAfterCrash, 0.8f, false);
+	UE_LOG(LogTemp, Verbose, TEXT("%s crashed"), *GetName());
+}
+
+void ACPP_Vehicle::OnRep_Crashed()
+{
+	SetActorHiddenInGame(bCrashed);
+	SetActorEnableCollision(!bCrashed);
+}
+
+FTransform ACPP_Vehicle::GetCrashRespawnTransform() const
+{
+	// BP_Checkpoint already records lastCheckpoint on the vehicle and provides RespawnArrow.
+	static const FName LastCheckpointName(TEXT("lastCheckpoint"));
+	static const FName RespawnArrowName(TEXT("RespawnArrow"));
+	const FObjectPropertyBase* LastCheckpointProperty =
+		FindFProperty<FObjectPropertyBase>(GetClass(), LastCheckpointName);
+	const UObject* Checkpoint = LastCheckpointProperty
+		? LastCheckpointProperty->GetObjectPropertyValue_InContainer(this)
+		: nullptr;
+
+	if (IsValid(Checkpoint))
+	{
+		const FObjectPropertyBase* RespawnArrowProperty =
+			FindFProperty<FObjectPropertyBase>(Checkpoint->GetClass(), RespawnArrowName);
+		if (RespawnArrowProperty)
+		{
+			const USceneComponent* RespawnArrow =
+				Cast<USceneComponent>(RespawnArrowProperty->GetObjectPropertyValue_InContainer(Checkpoint));
+			if (IsValid(RespawnArrow))
+			{
+				return RespawnArrow->GetComponentTransform();
+			}
+		}
+	}
+
+	return InitialSpawnTransform;
+}
+
+void ACPP_Vehicle::RespawnAfterCrash()
+{
+	const FTransform Destination = GetCrashRespawnTransform();
+	SetActorLocationAndRotation(Destination.GetLocation(), Destination.GetRotation(), false, nullptr, ETeleportType::TeleportPhysics);
+	Mesh->SetPhysicsLinearVelocity(FVector::ZeroVector);
+	Mesh->SetPhysicsAngularVelocityInRadians(FVector::ZeroVector);
+	OnBoostTimerEnd();
+	GetWorldTimerManager().ClearTimer(BoostTimerHandle);
+	bCrashed = false;
+	OnRep_Crashed();
+	ForceNetUpdate();
+	UE_LOG(LogTemp, Verbose, TEXT("%s respawned at %s"), *GetName(), *Destination.GetLocation().ToString());
 }
 
 void ACPP_Vehicle::PossessedBy(AController* NewController)
@@ -397,8 +528,54 @@ void ACPP_Vehicle::SetMagnetInRange(ACPP_Magnet* Magnet)
 	MagnetInRange = Magnet;
 }
 
+void ACPP_Vehicle::UpdateAIPolarity()
+{
+	if (!IsValid(MagnetInRange))
+	{
+		AIPolarityMagnet.Reset();
+		return;
+	}
+
+	static constexpr float SwitchChances[] = {0.25f, 0.50f, 0.75f};
+	static constexpr float ReactionDelays[] = {0.65f, 0.40f, 0.25f};
+
+	const float Now = GetWorld()->GetTimeSeconds();
+	if (AIPolarityMagnet.Get() != MagnetInRange)
+	{
+		const int32 Difficulty = FMath::Clamp(AIDifficulty.GetValueOnGameThread(), 0, 2);
+		AIPolarityMagnet = MagnetInRange;
+		AIPolarityDecisionTime = Now + ReactionDelays[Difficulty];
+		bAIWillUseMagnet = FMath::FRand() < SwitchChances[Difficulty];
+	}
+
+	if (!bAIWillUseMagnet || Now < AIPolarityDecisionTime || !bCanSwitchPolarity || !bIsInputActive
+		|| MagneticPolarity == MagnetInRange->GetMagneticPolarity())
+	{
+		return;
+	}
+
+	// Repel only after passing the magnet so it pushes the bot forward.
+	const FVector ToMagnet = MagnetInRange->GetActorLocation() - GetActorLocation();
+	if (FVector::DotProduct(ToMagnet, Mesh->GetForwardVector()) >= 0.0f)
+	{
+		return;
+	}
+
+	bAIWillUseMagnet = false;
+	TogglePolarity();
+	UE_LOG(LogTemp, Verbose, TEXT("%s switched polarity at %s"), *GetName(), *MagnetInRange->GetName());
+}
+
 void ACPP_Vehicle::AIAccelerate(float Value)
 {
+	if (bCrashed) return;
+
+	if (HasAuthority() && Controller && !IsPlayerControlled() && Value > 0.0f)
+	{
+		UpdateAIPolarity();
+	}
+
+
 	FVector ForwardVector = Mesh->GetForwardVector();
 
 	HandleAccelerate(Value, ForwardVector);
@@ -428,7 +605,7 @@ void ACPP_Vehicle::AISteer(float Value)
 // Accelerate Input Action handlers
 void ACPP_Vehicle::Accelerate(const struct FInputActionInstance& Instance)
 {
-	if (!bIsInputActive) return;
+	if (bCrashed || !bIsInputActive) return;
 
 	const float AccelerationValue = CurveAcceleration->GetFloatValue(Instance.GetElapsedTime()) * Instance.GetValue().Get<float>();
 	FVector ForwardVector = Mesh->GetForwardVector();
@@ -438,6 +615,8 @@ void ACPP_Vehicle::Accelerate(const struct FInputActionInstance& Instance)
 
 void ACPP_Vehicle::HandleAccelerate_Implementation(float Acceleration, FVector Forward)
 {
+	if (bCrashed) return;
+
 	FVector Velocity = Mesh->GetPhysicsLinearVelocity();
 
 	float ForwardSpeed = FVector::DotProduct(Velocity, Forward);
@@ -463,7 +642,7 @@ void ACPP_Vehicle::HandleAccelerate_Implementation(float Acceleration, FVector F
 
 void ACPP_Vehicle::StartAccelerate()
 {
-	if (!bIsInputActive) return;
+	if (bCrashed || !bIsInputActive) return;
 
 	StopDeceleration();
 
@@ -472,7 +651,7 @@ void ACPP_Vehicle::StartAccelerate()
 
 void ACPP_Vehicle::StopAccelerate(const struct FInputActionInstance& Instance)
 {
-	if (!bIsInputActive) return;
+	if (bCrashed || !bIsInputActive) return;
 
 	const float AccelerationDuration = Instance.GetTriggeredTime();
 	float DecelerationTimelinePlayRate = 1 / FMath::Clamp(AccelerationDuration, 0, MaxDecelerationDuration);
@@ -485,7 +664,7 @@ void ACPP_Vehicle::StopAccelerate(const struct FInputActionInstance& Instance)
 // Brake Input Action handlers
 void ACPP_Vehicle::StartBrake()
 {
-	if (!bIsInputActive) return;
+	if (bCrashed || !bIsInputActive) return;
 
 	AccelerationSpeed = 0;
 	CameraCurrentZoom = CameraInitialZoom;
@@ -502,7 +681,7 @@ void ACPP_Vehicle::StopBrake()
 // Steer Input Action handlers
 void ACPP_Vehicle::Steer(const struct FInputActionValue& Value)
 {
-	if (!bIsInputActive) return;
+	if (bCrashed || !bIsInputActive) return;
 
 	const float SteerValue = Value.Get<float>();
 
@@ -525,6 +704,8 @@ void ACPP_Vehicle::Steer(const struct FInputActionValue& Value)
 
 void ACPP_Vehicle::HandleSteer_Implementation(float Steer, FVector Force, FVector Location)
 {
+	if (bCrashed) return;
+
 	Mesh->AddTorqueInDegrees(FVector(0, 0, Steer * SteeringSpeed), NAME_None, true);
 	Mesh->AddForceAtLocation(Force, Location);
 }
@@ -537,7 +718,7 @@ void ACPP_Vehicle::StopSteer()
 // Toggle Polarity Input Action handler
 void ACPP_Vehicle::TogglePolarity()
 {
-	if (!bCanSwitchPolarity || !bIsInputActive) return;
+	if (bCrashed || !bCanSwitchPolarity || !bIsInputActive) return;
 
 	EMagneticPolarity NewPolarity = MagneticPolarity == EMagneticPolarity::POSITIVE ? EMagneticPolarity::NEGATIVE : EMagneticPolarity::POSITIVE;
 	UMaterialInterface* MatPos = MaterialPositive != nullptr ? MaterialPositive : MaterialPositiveFallback;

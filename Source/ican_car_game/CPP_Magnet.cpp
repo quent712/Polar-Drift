@@ -65,6 +65,11 @@ void ACPP_Magnet::Tick(float DeltaTime)
 
 	for (ACPP_Vehicle* Vehicle : VehiclesInRange)
 	{
+		if (!IsValid(Vehicle) || !Vehicle->GetActorEnableCollision())
+		{
+			continue;
+		}
+
 		UStaticMeshComponent* VehicleMesh = Vehicle->GetMesh();
 		FVector VehicleLocation = Vehicle->GetActorLocation();
 		FVector MagnetLocation = GetActorLocation();

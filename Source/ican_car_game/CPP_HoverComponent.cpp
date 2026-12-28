@@ -27,7 +27,10 @@ void UCPP_HoverComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
-	Hover();
+	if (GetOwner()->GetActorEnableCollision())
+	{
+		Hover();
+	}
 }
 
 // Initialize base attributes for Hover Component
