@@ -189,6 +189,7 @@ void ACPP_Vehicle::Tick(float DeltaTime)
 	// Apply magnetic force on players in range
 	if (bActivateVehicleMagnetism && MagnetInRange == nullptr)
 	{
+		constexpr float VehicleMagnetismScale = 0.5f;
 		for (ACPP_Vehicle* VehicleInRange : PlayersInRange)
 		{
 			if (VehicleInRange == nullptr || VehicleInRange->bCrashed)
@@ -218,6 +219,7 @@ void ACPP_Vehicle::Tick(float DeltaTime)
 			FVector Force =
 				(VehicleInRangeLocation - Location)
 				* (bIsSamePolarity ? VehicleMagneticPower : -VehicleMagneticPower)
+				* VehicleMagnetismScale
 				* CurveFloatValue;
 
 			VehicleInRangeMesh->AddForce(Force, NAME_None, true);
@@ -228,15 +230,15 @@ void ACPP_Vehicle::Tick(float DeltaTime)
 void ACPP_Vehicle::NotifyHit(UPrimitiveComponent* MyComp, AActor* Other, UPrimitiveComponent* OtherComp,
 	bool bSelfMoved, FVector HitLocation, FVector HitNormal, FVector NormalImpulse, const FHitResult& Hit)
 {
-	Super::NotifyHit(MyComp, Other, OtherComp, bSelfMoved, HitLocation, HitNormal, NormalImpulse, Hit);
-
 	if (!HasAuthority() || bCrashed || MyComp != Mesh || !IsValid(OtherComp))
 	{
 		return;
 	}
 
 	constexpr float CmPerSecondToKmh = 0.036f;
-	const float IncomingSpeed = FVector::DotProduct(PreImpactVelocity, -HitNormal);
+	const float IncomingSpeedKmh = FVector::DotProduct(PreImpactVelocity, -HitNormal) * CmPerSecondToKmh;
+	float ImpactSpeedKmh = IncomingSpeedKmh;
+	bool bOwnsImpactSound = true;
 	if (ACPP_Vehicle* OtherVehicle = Cast<ACPP_Vehicle>(Other))
 	{
 		if (OtherVehicle == this || OtherVehicle->bCrashed || OtherComp != OtherVehicle->Mesh)
@@ -244,26 +246,64 @@ void ACPP_Vehicle::NotifyHit(UPrimitiveComponent* MyComp, AActor* Other, UPrimit
 			return;
 		}
 
-		const float OtherIncomingSpeed = FVector::DotProduct(OtherVehicle->PreImpactVelocity, HitNormal);
-		const float ClosingSpeed = IncomingSpeed + OtherIncomingSpeed;
+		const float OtherIncomingSpeedKmh = FVector::DotProduct(OtherVehicle->PreImpactVelocity, HitNormal) * CmPerSecondToKmh;
+		ImpactSpeedKmh += OtherIncomingSpeedKmh;
+
+		// A contact can notify both cars. Only one should play the attached FMOD event.
+		bOwnsImpactSound = FMath::IsNearlyEqual(IncomingSpeedKmh, OtherIncomingSpeedKmh)
+			? GetUniqueID() < OtherVehicle->GetUniqueID()
+			: IncomingSpeedKmh > OtherIncomingSpeedKmh;
+
 		constexpr float MinAttackerAdvantageKmh = 15.0f;
-		if (IncomingSpeed > 0.0f && ClosingSpeed * CmPerSecondToKmh >= VehicleCrashSpeedKmh
-			&& (IncomingSpeed - OtherIncomingSpeed) * CmPerSecondToKmh >= MinAttackerAdvantageKmh)
+		if (IncomingSpeedKmh > 0.0f && ImpactSpeedKmh >= VehicleCrashSpeedKmh
+			&& IncomingSpeedKmh - OtherIncomingSpeedKmh >= MinAttackerAdvantageKmh)
 		{
-			UE_LOG(LogTemp, Verbose, TEXT("%s rammed %s at %.0f km/h"), *GetName(), *OtherVehicle->GetName(), ClosingSpeed * CmPerSecondToKmh);
+			UE_LOG(LogTemp, Verbose, TEXT("%s rammed %s at %.0f km/h"), *GetName(), *OtherVehicle->GetName(), ImpactSpeedKmh);
 			OtherVehicle->CrashVehicle();
 		}
+	}
+	else
+	{
+		const bool bTrackSurface = OtherComp->GetCollisionObjectType() == ECC_WorldStatic
+			|| OtherComp->Mobility == EComponentMobility::Static;
+		constexpr float MaxWallNormalUpDot = 0.55f;
+		if (!bTrackSurface || FMath::Abs(FVector::DotProduct(HitNormal, GetActorUpVector())) >= MaxWallNormalUpDot)
+		{
+			return;
+		}
+
+		if (ImpactSpeedKmh >= WallCrashSpeedKmh)
+		{
+			UE_LOG(LogTemp, Verbose, TEXT("%s hit a wall at %.0f km/h"), *GetName(), ImpactSpeedKmh);
+			CrashVehicle();
+		}
+	}
+
+	constexpr float MinSoundImpactKmh = 22.0f;
+	constexpr float ImpactSoundCooldown = 0.35f;
+	const float Time = GetWorld()->GetTimeSeconds();
+	constexpr float ContactQuietTime = 0.5f;
+	for (auto Contact = RecentImpactContacts.CreateIterator(); Contact; ++Contact)
+	{
+		if (!Contact.Key().IsValid() || Time - Contact.Value() >= ContactQuietTime)
+		{
+			Contact.RemoveCurrent();
+		}
+	}
+
+	const TWeakObjectPtr<UObject> ContactObject = Other ? static_cast<UObject*>(Other) : OtherComp;
+	if (float* LastContact = RecentImpactContacts.Find(ContactObject))
+	{
+		*LastContact = Time;
 		return;
 	}
 
-	const bool bTrackSurface = OtherComp->GetCollisionObjectType() == ECC_WorldStatic
-		|| OtherComp->Mobility == EComponentMobility::Static;
-	constexpr float MaxWallNormalUpDot = 0.55f;
-	if (bTrackSurface && FMath::Abs(FVector::DotProduct(HitNormal, GetActorUpVector())) < MaxWallNormalUpDot
-		&& IncomingSpeed * CmPerSecondToKmh >= WallCrashSpeedKmh)
+	if (bOwnsImpactSound && ImpactSpeedKmh >= MinSoundImpactKmh && Time >= NextImpactSoundTime)
 	{
-		UE_LOG(LogTemp, Verbose, TEXT("%s hit a wall at %.0f km/h"), *GetName(), IncomingSpeed * CmPerSecondToKmh);
-		CrashVehicle();
+		RecentImpactContacts.Add(ContactObject, Time);
+		NextImpactSoundTime = Time + ImpactSoundCooldown;
+		UE_LOG(LogTemp, VeryVerbose, TEXT("%s impact audio at %.0f km/h"), *GetName(), ImpactSpeedKmh);
+		Super::NotifyHit(MyComp, Other, OtherComp, bSelfMoved, HitLocation, HitNormal, NormalImpulse, Hit);
 	}
 }
 

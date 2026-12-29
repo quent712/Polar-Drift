@@ -1,4 +1,5 @@
 #include "ican_car_game.h"
+#include "DualSenseInput.h"
 #include "Blueprint/UserWidget.h"
 #include "Blueprint/WidgetBlueprintLibrary.h"
 #include "Blueprint/WidgetTree.h"
@@ -55,6 +56,21 @@ namespace
 	public:
 		void Tick(float DeltaTime, FSlateApplication& Slate, TSharedRef<ICursor> Cursor) override {}
 
+		void RegisterFocusVisual(FSlateApplication& Slate)
+		{
+			FocusChangingHandle = Slate.OnFocusChanging().AddRaw(this, &FPolarMenuInput::UpdateSettingsFocusVisual);
+		}
+
+		void UnregisterFocusVisual(FSlateApplication& Slate)
+		{
+			Slate.OnFocusChanging().Remove(FocusChangingHandle);
+			if (UButton* Button = FocusedSettingsButton.Get())
+			{
+				Button->SetStyle(UnfocusedSettingsStyle);
+			}
+			FocusedSettingsButton.Reset();
+		}
+
 		bool HandleKeyDownEvent(FSlateApplication& Slate, const FKeyEvent& Event) override
 		{
 			const bool bNavigate = Slate.GetNavigationDirectionFromKey(Event) != EUINavigation::Invalid;
@@ -77,6 +93,55 @@ namespace
 		}
 
 	private:
+		void UpdateSettingsFocusVisual(const FFocusEvent&, const FWeakWidgetPath&, const TSharedPtr<SWidget>&,
+			const FWidgetPath& NewFocusPath, const TSharedPtr<SWidget>& NewFocus)
+		{
+			if (UButton* Previous = FocusedSettingsButton.Get())
+			{
+				if (Previous->GetCachedWidget() == NewFocus)
+				{
+					return;
+				}
+				Previous->SetStyle(UnfocusedSettingsStyle);
+			}
+			FocusedSettingsButton.Reset();
+
+			UGameViewportClient* Viewport = GEngine ? GEngine->GameViewport : nullptr;
+			if (!Viewport || !NewFocus)
+			{
+				return;
+			}
+
+			TArray<UUserWidget*> Menus;
+			UWidgetBlueprintLibrary::GetAllWidgetsOfClass(Viewport, Menus, UUserWidget::StaticClass());
+			for (UUserWidget* Menu : Menus)
+			{
+				if (Menu->GetClass()->GetFName() != TEXT("W_GameSettings_C") || !Menu->WidgetTree
+					|| !NewFocusPath.ContainsWidget(Menu->GetCachedWidget().Get()))
+				{
+					continue;
+				}
+
+				Menu->WidgetTree->ForEachWidget([&](UWidget* Widget)
+				{
+					UButton* Button = Cast<UButton>(Widget);
+					if (Button && Button->GetCachedWidget() == NewFocus)
+					{
+						FocusedSettingsButton = Button;
+						UnfocusedSettingsStyle = Button->WidgetStyle;
+						FButtonStyle FocusedStyle = UnfocusedSettingsStyle;
+						FocusedStyle.SetNormal(UnfocusedSettingsStyle.Hovered);
+						Button->SetStyle(FocusedStyle);
+					}
+				});
+				break;
+			}
+		}
+
+		TWeakObjectPtr<UButton> FocusedSettingsButton;
+		FButtonStyle UnfocusedSettingsStyle;
+		FDelegateHandle FocusChangingHandle;
+
 		bool RouteMenuInput(FSlateApplication& Slate, uint32 UserIndex, bool bNavigate, EUINavigationAction Action, bool bRepeat)
 		{
 			UGameViewportClient* Viewport = GEngine ? GEngine->GameViewport : nullptr;
@@ -181,15 +246,23 @@ namespace
 			if (FSlateApplication::IsInitialized())
 			{
 				MenuInput = MakeShared<FPolarMenuInput>();
+				MenuInput->RegisterFocusVisual(FSlateApplication::Get());
 				FSlateApplication::Get().RegisterInputPreProcessor(MenuInput);
 			}
+#if PLATFORM_WINDOWS
+			StartDualSenseInput();
+#endif
 		}
 
 		void ShutdownModule() override
 		{
+#if PLATFORM_WINDOWS
+			StopDualSenseInput();
+#endif
 			if (MenuInput && FSlateApplication::IsInitialized())
 			{
 				FSlateApplication::Get().UnregisterInputPreProcessor(MenuInput);
+				MenuInput->UnregisterFocusVisual(FSlateApplication::Get());
 			}
 			MenuInput.Reset();
 		}

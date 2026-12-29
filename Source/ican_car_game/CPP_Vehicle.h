@@ -386,6 +386,8 @@ private:
 	FVector PreImpactVelocity = FVector::ZeroVector;
 	FTransform InitialSpawnTransform;
 	FTimerHandle CrashRespawnTimer;
+	float NextImpactSoundTime = 0.0f;
+	TMap<TWeakObjectPtr<UObject>, float> RecentImpactContacts;
 
 	void UpdateAIPolarity();
 	TWeakObjectPtr<ACPP_Magnet> AIPolarityMagnet;
