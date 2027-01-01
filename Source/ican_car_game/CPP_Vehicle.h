@@ -26,6 +26,8 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "AI")
 	void AIAccelerate(float Value);
 
+	void ApplyTrackBoost(const FVector& Direction);
+
 	//AI Steer function to be called from the AI Controller
 	UFUNCTION(BlueprintCallable, Category = "AI")
 	void AISteer(float Value);
@@ -262,6 +264,7 @@ protected:
 	// Timer components
 	FTimerHandle PolarityTimerHandle;
 	FTimerHandle BoostTimerHandle;
+	double TrackBoostUntil = 0.0;
 	void OnPolarityTimerEnd();
 	void OnBoostTimerEnd();
 

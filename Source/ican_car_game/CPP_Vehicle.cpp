@@ -361,6 +361,7 @@ FTransform ACPP_Vehicle::GetCrashRespawnTransform() const
 
 void ACPP_Vehicle::RespawnAfterCrash()
 {
+	TrackBoostUntil = 0.0;
 	const FTransform Destination = GetCrashRespawnTransform();
 	SetActorLocationAndRotation(Destination.GetLocation(), Destination.GetRotation(), false, nullptr, ETeleportType::TeleportPhysics);
 	Mesh->SetPhysicsLinearVelocity(FVector::ZeroVector);
@@ -653,6 +654,32 @@ void ACPP_Vehicle::Accelerate(const struct FInputActionInstance& Instance)
 	HandleAccelerate(AccelerationValue, ForwardVector);
 }
 
+void ACPP_Vehicle::ApplyTrackBoost(const FVector& Direction)
+{
+	if (!HasAuthority() || bCrashed || !bIsInputActive || !Mesh->IsSimulatingPhysics())
+	{
+		return;
+	}
+
+	const double Now = GetWorld()->GetTimeSeconds();
+	const FVector TravelDirection = Direction.GetSafeNormal2D();
+	const FVector Velocity = Mesh->GetPhysicsLinearVelocity();
+	const double SpeedAlongStrip = FVector::DotProduct(Velocity, TravelDirection);
+	if (Now < TrackBoostUntil || SpeedAlongStrip < 500.0 ||
+		FVector::DotProduct(Velocity.GetSafeNormal2D(), TravelDirection) < 0.65)
+	{
+		return;
+	}
+
+	TrackBoostUntil = Now + 1.15;
+	const double TargetSpeed = FMath::Min(SpeedAlongStrip + 1250.0, MaxDriveSpeed * 1.16);
+	if (TargetSpeed > SpeedAlongStrip)
+	{
+		Mesh->AddImpulse(TravelDirection * (TargetSpeed - SpeedAlongStrip), NAME_None, true);
+	}
+}
+
+
 void ACPP_Vehicle::HandleAccelerate_Implementation(float Acceleration, FVector Forward)
 {
 	if (bCrashed) return;
@@ -661,12 +688,13 @@ void ACPP_Vehicle::HandleAccelerate_Implementation(float Acceleration, FVector F
 
 	float ForwardSpeed = FVector::DotProduct(Velocity, Forward);
 
-	if (ForwardSpeed >= MaxDriveSpeed)
+	const float DriveSpeedLimit = GetWorld()->GetTimeSeconds() < TrackBoostUntil ? MaxDriveSpeed * 1.16f : MaxDriveSpeed;
+	if (ForwardSpeed >= DriveSpeedLimit)
 	{
 		FVector SideVelocity = Velocity - (Forward * ForwardSpeed);
 
 		FVector ClampedVelocity =
-			SideVelocity + (Forward * MaxDriveSpeed);
+			SideVelocity + (Forward * DriveSpeedLimit);
 
 		Mesh->SetPhysicsLinearVelocity(ClampedVelocity);
 
